@@ -46,7 +46,14 @@ class IOOverlay(QWidget):
         self.edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.edit.setFrameStyle(QFrame.Shape.NoFrame)
         self.edit.viewport().setAutoFillBackground(False)
-        self.edit.setStyleSheet("background: transparent; color: white;")
+        self.edit.setCursorWidth(3)
+        self.edit.setStyleSheet("""
+            QTextEdit {
+                background: transparent;
+                color: white;
+                caret-color: #000000;
+            }
+        """)
         self.edit.setPlaceholderText("Type and press Enter...")
         self.edit.setAcceptDrops(False)
         self.edit.installEventFilter(self)
@@ -112,6 +119,8 @@ class IOOverlay(QWidget):
         self.edit.setVisible(True)
         self.edit.clear()
         self.edit.setFocus()
+        self.raise_()
+        self.edit.raise_()
         self.update_header_text()
         self.layout_children()
         self.update()
@@ -244,7 +253,8 @@ class IOOverlay(QWidget):
         style = f"color: {text_color};"
         self.header.setStyleSheet(style)
         self.body.setStyleSheet(style)
-        self.edit.setStyleSheet(f"background: transparent; {style}")
+        self.edit.setStyleSheet(f"background: transparent; selection-background-color: #444; {style}")
+        self.edit.setCursorWidth(3)
 
         if shadow_enabled and shadow_blur > 0:
             shadow_color_q = QColor(shadow_color)
@@ -317,6 +327,7 @@ class IOOverlay(QWidget):
 
         font_c.setPixelSize(content_pixel_size)
         self.edit.setFont(font_c)
+        self.edit.setCursorWidth(3)
         self.body.setFont(font_c)
 
     def _parse_color(self, color_str: str, opacity_percent: int) -> QColor:

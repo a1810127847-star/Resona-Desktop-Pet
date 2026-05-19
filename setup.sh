@@ -73,7 +73,19 @@ DISCLAIMER="********************************************************************
 
 clear
 echo "$DISCLAIMER"
-echo -e "\n[Resona] Starting Linux Setup Script..."
+echo -e "\n[Resona] Starting Setup Script..."
+
+# Detect platform
+OS_TYPE="linux"
+if [[ "$OSTYPE" == "darwin"* ]]; then
+    OS_TYPE="macos"
+    echo "[Resona] macOS detected."
+elif [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" ]]; then
+    OS_TYPE="windows"
+    echo "[Resona] Windows detected (use setup.ps1 for best experience)."
+else
+    echo "[Resona] Linux detected."
+fi
 echo
 
 # --- 0. Check for required system tools ---
@@ -121,18 +133,28 @@ fi
 
 # --- 0.1 System dependencies for audio and GUI ---
 echo "[Check] Checking for system dependencies..."
-if ! pkg-config --exists portaudio-2.0 2>/dev/null; then
-    echo "[Info] PortAudio development files not found. pyaudio may need them."
-    echo "  Debian/Ubuntu: sudo apt install portaudio19-dev"
-    echo "  Fedora/RHEL: sudo dnf install portaudio-devel"
-    echo "  Arch: sudo pacman -S portaudio"
-fi
-
-if ! pkg-config --exists Qt6Core 2>/dev/null; then
-    echo "[Info] Qt6 development files not found. PySide6 may need them."
-    echo "  Debian/Ubuntu: sudo apt install qt6-base-dev"
-    echo "  Fedora/RHEL: sudo dnf install qt6-qtbase-devel"
-    echo "  Arch: sudo pacman -S qt6-base"
+if [ "$OS_TYPE" = "macos" ]; then
+    if ! pkg-config --exists portaudio-2.0 2>/dev/null; then
+        echo "[Info] PortAudio development files not found."
+        echo "  macOS: brew install portaudio"
+    fi
+    if ! pkg-config --exists Qt6Core 2>/dev/null; then
+        echo "[Info] Qt6 development files not found."
+        echo "  macOS: brew install qt@6"
+    fi
+else
+    if ! pkg-config --exists portaudio-2.0 2>/dev/null; then
+        echo "[Info] PortAudio development files not found. pyaudio may need them."
+        echo "  Debian/Ubuntu: sudo apt install portaudio19-dev"
+        echo "  Fedora/RHEL: sudo dnf install portaudio-devel"
+        echo "  Arch: sudo pacman -S portaudio"
+    fi
+    if ! pkg-config --exists Qt6Core 2>/dev/null; then
+        echo "[Info] Qt6 development files not found. PySide6 may need them."
+        echo "  Debian/Ubuntu: sudo apt install qt6-base-dev"
+        echo "  Fedora/RHEL: sudo dnf install qt6-qtbase-devel"
+        echo "  Arch: sudo pacman -S qt6-base"
+    fi
 fi
 
 # --- 1. Mirror Setup ---
@@ -280,18 +302,22 @@ fi
 
 if [ -f "ffmpeg/bin/ffmpeg" ]; then
     echo "[Resona] FFmpeg detected."
+elif command -v ffmpeg >/dev/null 2>&1; then
+    echo "[Resona] FFmpeg detected in system PATH."
 else
     echo -e "\n[Resona] FFmpeg is required for audio processing."
-    echo "Please install ffmpeg using your system package manager:"
-    echo "  Debian/Ubuntu: sudo apt install ffmpeg"
-    echo "  Fedora/RHEL: sudo dnf install ffmpeg"
-    echo "  Arch: sudo pacman -S ffmpeg"
-    echo "  macOS (Homebrew): brew install ffmpeg"
-    echo "After installation, ensure ffmpeg is available in your PATH."
+    echo "Please install ffmpeg:"
+    if [ "$OS_TYPE" = "macos" ]; then
+        echo "  macOS: brew install ffmpeg"
+    else
+        echo "  Debian/Ubuntu: sudo apt install ffmpeg"
+        echo "  Fedora/RHEL: sudo dnf install ffmpeg"
+        echo "  Arch: sudo pacman -S ffmpeg"
+    fi
     echo "You can verify by running: ffmpeg -version"
     echo
-    echo "If you have installed ffmpeg elsewhere, you can copy the executable"
-    echo "to ffmpeg/bin/ffmpeg in this directory."
+    echo "If ffmpeg is installed in a custom location, ensure it is in PATH"
+    echo "or copy the executable to ffmpeg/bin/ffmpeg in this directory."
 fi
 
 # --- 6. Sequential Execution of Downloads ---

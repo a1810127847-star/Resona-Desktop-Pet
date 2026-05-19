@@ -51,7 +51,8 @@ class SoVITSManager:
         
     def is_running(self, timeout: float = 2.0, suppress_exception: bool = False) -> bool:
         try:
-            response = requests.get(f"{self.api_url}/", timeout=timeout)
+            response = requests.get(f"{self.api_url}/", timeout=timeout,
+                                    proxies={"http": None, "https": None})
             result = response.status_code == 200 or response.status_code == 404
             if not result:
                 log_sovits(f"[SoVITS] is_running check failed: status_code={response.status_code}")
@@ -255,7 +256,8 @@ class SoVITSManager:
     def stop(self) -> None:
         if self.process is None: return
         try:
-            try: requests.post(f"{self.api_url}/control", json={"command": "exit"}, timeout=2)
+            try: requests.post(f"{self.api_url}/control", json={"command": "exit"}, timeout=2,
+                              proxies={"http": None, "https": None})
             except: pass
             try:
                 parent = psutil.Process(self.process.pid)

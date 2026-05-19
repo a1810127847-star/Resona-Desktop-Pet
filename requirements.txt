@@ -33,4 +33,6 @@ transformers>=4.35.0
 
 python-xlib; sys_platform == 'linux'
 ewmh; sys_platform == 'linux'
-mss; sys_platform == 'linux'
+mss>=9.0.0; sys_platform != 'win32'
+pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'
+pyautogui>=0.9.50; sys_platform == 'darwin'

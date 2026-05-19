@@ -28,7 +28,7 @@ class TrayIcon(QSystemTrayIcon):
             pixmap = QPixmap(32, 32)
             pixmap.fill(Qt.GlobalColor.transparent)
             self.setIcon(QIcon(pixmap))
-        self.setToolTip(f"Resona Desktop Pet - {self.config.character_name}")
+        self.setToolTip(self.config.character_name)
 
     def _setup_menu(self):
         menu = QMenu()
@@ -50,7 +50,10 @@ class TrayIcon(QSystemTrayIcon):
         self.setContextMenu(menu)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason):
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick: self._on_show()
+        # macOS 菜单栏图标：单击/双击都切换显示
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger,
+                       QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._on_show()
 
     def _on_show(self):
         if self.main_window:

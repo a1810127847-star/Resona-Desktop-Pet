@@ -265,6 +265,51 @@ class ConfigManager:
     def idle_trigger_prompt(self) -> str:
         return self.get("IdleTrigger", "prompt", "The user has been idle for a while. Say something brief to check on them or start a casual conversation.")
 
+    # --- ProactiveVision ---
+    @property
+    def vision_enabled(self) -> bool:
+        return self.getboolean("ProactiveVision", "enabled", False)
+
+    @property
+    def vision_camera_index(self) -> int:
+        return self.getint("ProactiveVision", "camera_index", 0)
+
+    @property
+    def vision_detect_interval(self) -> float:
+        return self.getfloat("ProactiveVision", "detect_interval", 0.4)
+
+    @property
+    def vision_arrive_confirm_frames(self) -> int:
+        return self.getint("ProactiveVision", "arrive_confirm_frames", 3)
+
+    @property
+    def vision_leave_confirm_frames(self) -> int:
+        return self.getint("ProactiveVision", "leave_confirm_frames", 8)
+
+    @property
+    def vision_state_switch_cooldown(self) -> float:
+        return self.getfloat("ProactiveVision", "state_switch_cooldown", 3.0)
+
+    @property
+    def vision_present_idle_threshold(self) -> float:
+        return self.getfloat("ProactiveVision", "present_idle_threshold", 600.0)
+
+    @property
+    def vision_present_idle_cooldown(self) -> float:
+        return self.getfloat("ProactiveVision", "present_idle_cooldown", 1200.0)
+
+    @property
+    def vision_arrive_greeting_enabled(self) -> bool:
+        return self.getboolean("ProactiveVision", "arrive_greeting_enabled", True)
+
+    @property
+    def vision_leave_greeting_enabled(self) -> bool:
+        return self.getboolean("ProactiveVision", "leave_greeting_enabled", False)
+
+    @property
+    def vision_inject_screen_context(self) -> bool:
+        return self.getboolean("ProactiveVision", "inject_screen_context", True)
+
     @property
     def text_read_speed(self) -> float:
         return self.getfloat("General", "text_read_speed", 0.2)

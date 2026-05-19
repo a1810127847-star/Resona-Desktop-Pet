@@ -21,6 +21,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from resona_desktop_pet.config import ConfigManager
 from resona_desktop_pet.backend import LLMBackend, TTSBackend, MCPManager
 from resona_desktop_pet.backend.sovits_manager import SoVITSManager
+from resona_desktop_pet.backend.proactive_vision_bridge import ProactiveVisionBridge
 from resona_desktop_pet.ui.luna.main_window import MainWindow
 from resona_desktop_pet.ui.tray_icon import TrayIcon
 from resona_desktop_pet.cleanup_manager import cleanup_manager
@@ -424,48 +425,78 @@ class ApplicationController(QObject):
         self.can_monitor_gpu = True
         try:
             import subprocess
-            logger.info("[Main] GPU detection starting (using pnputil)...")
-            output = ""
-            try:
-                result = subprocess.run(
-                    'pnputil /enum-devices /class Display',
-                    shell=True,
-                    stderr=subprocess.STDOUT,
-                    stdout=subprocess.PIPE,
-                    timeout=2
-                )
-                raw_out = result.stdout
+            if sys.platform == "darwin":
+                logger.info("[Main] GPU detection starting (using system_profiler)...")
+                output = ""
                 try:
-                    output = raw_out.decode("utf-8")
-                except UnicodeDecodeError:
-                    output = raw_out.decode("gbk", errors="ignore")
-            except subprocess.TimeoutExpired:
-                logger.info("[Main] GPU detection timed out on pnputil.")
-            except Exception as ps_e:
-                if not output.strip():
-                    logger.warning(f"[Main] GPU detection failed (pnputil): {ps_e}")
+                    result = subprocess.run(
+                        ["system_profiler", "SPDisplaysDataType"],
+                        capture_output=True, text=True, timeout=5
+                    )
+                    output = result.stdout
+                except subprocess.TimeoutExpired:
+                    logger.info("[Main] GPU detection timed out on system_profiler.")
+                except Exception as ps_e:
+                    if not output.strip():
+                        logger.warning(f"[Main] GPU detection failed (system_profiler): {ps_e}")
 
-            output_up = output.upper()
-            has_nvidia = "NVIDIA" in output_up
-            has_amd = "AMD" in output_up or "RADEON" in output_up
-
-            if has_nvidia:
-                self.gpu_vendor = "NVIDIA"
-                self.can_monitor_gpu = True
-                logger.info("[Main] NVIDIA GPU detected. GPU monitoring enabled.")
-                if has_amd:
-                    logger.info("[Main] Hybrid GPU system (NVIDIA + AMD) detected. Monitoring NVIDIA dGPU.")
-            elif has_amd:
-                self.gpu_vendor = "AMD"
-                self.can_monitor_gpu = False
-                logger.info("[Main] AMD GPU detected (No NVIDIA dGPU). Disabling GPU monitoring to prevent crashes.")
-                if self.config.sovits_device == "cuda":
-                    logger.info("[Main] AMD GPU detected but SoVITS device is 'cuda'. Forcing to 'cpu' for compatibility.")
-                    self.config.set("SoVITS", "device", "cpu")
-                    self.config.save()
+                output_up = output.upper()
+                # Apple Silicon GPU is integrated, not suitable for pynvml-style monitoring
+                has_apple = "APPLE" in output_up or "M1" in output_up or "M2" in output_up or "M3" in output_up or "M4" in output_up
+                if has_apple:
+                    self.gpu_vendor = "Apple"
+                    self.can_monitor_gpu = False
+                    logger.info("[Main] Apple Silicon GPU detected. GPU monitoring disabled (not applicable).")
+                    if self.config.sovits_device == "cuda":
+                        logger.info("[Main] Apple Silicon detected, SoVITS device forced to 'cpu'.")
+                        self.config.set("SoVITS", "device", "cpu")
+                        self.config.save()
+                else:
+                    logger.info("[Main] Unknown GPU on macOS. GPU monitoring disabled.")
+                    self.can_monitor_gpu = False
             else:
-                logger.info("[Main] No known discrete GPU detected (Intel or Unknown). GPU monitoring disabled.")
-                self.can_monitor_gpu = False
+                logger.info("[Main] GPU detection starting (using pnputil)...")
+                output = ""
+                try:
+                    result = subprocess.run(
+                        'pnputil /enum-devices /class Display',
+                        shell=True,
+                        stderr=subprocess.STDOUT,
+                        stdout=subprocess.PIPE,
+                        timeout=2
+                    )
+                    raw_out = result.stdout
+                    try:
+                        output = raw_out.decode("utf-8")
+                    except UnicodeDecodeError:
+                        output = raw_out.decode("gbk", errors="ignore")
+                except subprocess.TimeoutExpired:
+                    logger.info("[Main] GPU detection timed out on pnputil.")
+                except Exception as ps_e:
+                    if not output.strip():
+                        logger.warning(f"[Main] GPU detection failed (pnputil): {ps_e}")
+
+                output_up = output.upper()
+                has_nvidia = "NVIDIA" in output_up
+                has_amd = "AMD" in output_up or "RADEON" in output_up
+
+                if has_nvidia:
+                    self.gpu_vendor = "NVIDIA"
+                    self.can_monitor_gpu = True
+                    logger.info("[Main] NVIDIA GPU detected. GPU monitoring enabled.")
+                    if has_amd:
+                        logger.info("[Main] Hybrid GPU system (NVIDIA + AMD) detected. Monitoring NVIDIA dGPU.")
+                elif has_amd:
+                    self.gpu_vendor = "AMD"
+                    self.can_monitor_gpu = False
+                    logger.info("[Main] AMD GPU detected (No NVIDIA dGPU). Disabling GPU monitoring to prevent crashes.")
+                    if self.config.sovits_device == "cuda":
+                        logger.info("[Main] AMD GPU detected but SoVITS device is 'cuda'. Forcing to 'cpu' for compatibility.")
+                        self.config.set("SoVITS", "device", "cpu")
+                        self.config.save()
+                else:
+                    logger.info("[Main] No known discrete GPU detected (Intel or Unknown). GPU monitoring disabled.")
+                    self.can_monitor_gpu = False
         except Exception as e:
             logger.warning(f"[Main] GPU detection skipped or failed: {e}")
 
@@ -613,6 +644,12 @@ class ApplicationController(QObject):
         self._idle_trigger_timer.timeout.connect(self._check_idle_trigger)
         if self.config.idle_trigger_enabled:
             self._idle_trigger_timer.start(1000)
+
+        self.vision_bridge = ProactiveVisionBridge(self)
+        if self.config.vision_enabled:
+            QTimer.singleShot(5000, self.vision_bridge.start)
+            logger.info("[Main] ProactiveVision scheduled to start in 5s")
+
         QTimer.singleShot(2000, self._check_startup_events)
         QTimer.singleShot(1000, self._init_hotkeys)
         QTimer.singleShot(500, self.main_window.manual_show)
@@ -1073,6 +1110,8 @@ class ApplicationController(QObject):
         logger.info(f"[Main] User query received: {text}")
         self._last_question_time = time.time()
         self._idle_trigger_count = 0
+        if self.vision_bridge:
+            self.vision_bridge.notify_interaction()
         self._current_watchdog_interval = 300000
         self._busy_watchdog.start(self._current_watchdog_interval)
         self.main_window.start_thinking()
@@ -1503,8 +1542,11 @@ class ApplicationController(QObject):
         self.main_window.hide()
         if hasattr(self, "timer_scheduler"):
             self.timer_scheduler.reset()
-        
+
+        self._save_state()
+
         self.config.pack_manager.set_active_pack(pack_id)
+        self.state = self._load_state()
         self.config.pack_manager.load_plugins(self.config.plugins_enabled)
         
         if hasattr(self, 'llm_backend'):
@@ -1604,7 +1646,19 @@ class ApplicationController(QObject):
                 self.timer_scheduler.refresh_config()
             logger.info(f"[PackSwitch] Finalize config: active_pack={self.config.get('General','active_pack','')} default_outfit={self.config.default_outfit}")
             self.main_window.refresh_from_config()
-            
+
+            if "outfit" in self.state:
+                saved_outfit = self.state["outfit"]
+                try:
+                    available = self.main_window.character.get_available_outfits()
+                    if saved_outfit in available:
+                        self.main_window.character.set_outfit(saved_outfit)
+                        self.config.set("General", "default_outfit", saved_outfit)
+                        self.config.save()
+                        logger.info(f"[PackSwitch] Restored outfit from state: {saved_outfit}")
+                except Exception as e:
+                    logger.warning(f"[PackSwitch] Failed to restore outfit: {e}")
+
             if hasattr(self, 'tray_icon'):
                 self.tray_icon.hide()
                 self.tray_icon.show()
@@ -1831,6 +1885,8 @@ class ApplicationController(QObject):
                 self.behavior_monitor.wait(2000)
                 if self.behavior_monitor.isRunning():
                     self.behavior_monitor.terminate()
+            if self.vision_bridge:
+                self.vision_bridge.stop()
             if self.sovits_manager:
                 self.sovits_manager.stop()
             if self.stt_backend:
@@ -1922,6 +1978,20 @@ def main():
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
 
     app = QApplication(sys.argv)
+    app.setApplicationName("桜小路 ルナ")
+    if sys.platform == "darwin":
+        # Dock 图标
+        icon_path = project_root / "packs" / "image.png"
+        if icon_path.exists():
+            try:
+                from PySide6.QtGui import QIcon
+                app.setWindowIcon(QIcon(str(icon_path)))
+                from AppKit import NSApp, NSImage
+                ns_image = NSImage.alloc().initWithContentsOfFile_(str(icon_path))
+                if ns_image:
+                    NSApp.setApplicationIconImage_(ns_image)
+            except Exception:
+                pass
     app.setQuitOnLastWindowClosed(False)
     controller = ApplicationController(sovits_log_path=sovits_log_file, llm_log_path=llm_log_file)
     app.aboutToQuit.connect(controller.cleanup)

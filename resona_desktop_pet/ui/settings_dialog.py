@@ -180,7 +180,7 @@ class SettingsDialog(QDialog):
         char_layout.addRow(self.always_show_ui_check)
         
         self.global_show_hotkey_edit = QLineEdit()
-        self.global_show_hotkey_edit.setPlaceholderText("e.g. ctrl+alt+0")
+        self.global_show_hotkey_edit.setPlaceholderText("e.g. cmd+alt+f1")
         char_layout.addRow("Show/Focus Hotkey (need restart):", self.global_show_hotkey_edit)
 
         icon_layout = QHBoxLayout()

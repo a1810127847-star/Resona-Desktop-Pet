@@ -1,7 +1,8 @@
 # resona_desktop_pet/physics/env_scanner.py
 import sys
 import ctypes
-from ctypes import wintypes
+if sys.platform == "win32":
+    from ctypes import wintypes
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtCore import QRect
 

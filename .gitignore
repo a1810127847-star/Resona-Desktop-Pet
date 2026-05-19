@@ -211,3 +211,10 @@ android-client/**/*.apk
 android-client/**/*.aab
 android-client/**/*.iml
 android-client/*.keystore
+models/
+logs/
+wheels/
+packs/
+memory/db/
+memory/temp_session.json
+config.cfg

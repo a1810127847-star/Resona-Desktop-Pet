@@ -471,6 +471,19 @@ class LLMBackend:
 
             win32gui.EnumWindows(enum_callback, results)
             return sorted(set(results))
+        elif sys.platform == "darwin":
+            try:
+                import subprocess
+                result = subprocess.run(
+                    ["osascript", "-e",
+                     'tell application "System Events" to get name of first application process whose frontmost is true'],
+                    capture_output=True, text=True, timeout=2
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    return [result.stdout.strip()]
+                return []
+            except Exception:
+                return []
         else:
             if not getattr(self, '_XLIB_AVAILABLE', False):
                 return []
@@ -504,6 +517,23 @@ class LLMBackend:
                     img_byte_arr = io.BytesIO()
                     img.save(img_byte_arr, format="PNG")
                     return base64.b64encode(img_byte_arr.getvalue()).decode("utf-8")
+            elif sys.platform == "darwin":
+                import subprocess
+                import tempfile
+                with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
+                    tmp_path = tmp.name
+                try:
+                    subprocess.run(["screencapture", "-x", tmp_path], check=True, capture_output=True)
+                    from PIL import Image
+                    screenshot = Image.open(tmp_path)
+                    img_byte_arr = io.BytesIO()
+                    screenshot.save(img_byte_arr, format="PNG")
+                    result = base64.b64encode(img_byte_arr.getvalue()).decode("utf-8")
+                finally:
+                    import os
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
+                return result
             else:
                 import subprocess
                 import tempfile
@@ -636,8 +666,10 @@ class LLMBackend:
             response.text_tts = data.get("text_tts", response.text_display)
             return response
         except json.JSONDecodeError as e:
-            logger.error(f"JSON Parse Error: {e} | Candidate: {json_str}")
-            response.error = f"JSON parsing failed: {str(e)}"
+            logger.warning(f"[LLM] JSON Parse Error, using raw text as fallback: {e}")
+            response.text_display = text.strip()
+            response.text_tts = text.strip()
+            response.emotion = "<E:smile>"
             return response
 
     def _log_interaction(self, request_data: Any, response_raw: str, usage_stats: Optional[Tuple[Optional[int], Optional[int], Optional[int], Optional[int]]] = None):
@@ -875,9 +907,13 @@ class LLMBackend:
                 top_p=top_p,
                 max_tokens=max_tokens
             )
-            self._notify_activity() 
+            self._notify_activity()
             if not raw_text:
-                return LLMResponse(error="Empty response from LLM", thought=reasoning)
+                if reasoning and reasoning.strip():
+                    logger_info.info("[LLM] raw_text empty, using reasoning as fallback")
+                    raw_text = reasoning.strip()
+                else:
+                    return LLMResponse(error="Empty response from LLM", thought=reasoning)
 
             llm_resp = self._parse_response(raw_text)
             llm_resp.thought = reasoning
@@ -1259,12 +1295,6 @@ class LLMBackend:
             messages = self._build_messages(question, extra_context=extra_context, history=None, pack_id=pack_id, source="idle_trigger")
             processed_question = self._extract_text_content(messages[-1]["content"])
 
-            tools: List[Dict[str, Any]] = []
-            max_tool_rounds = 0
-            if self._mcp_manager and self.config.memory_enabled:
-                tools = self._mcp_manager.get_memory_tools_only(pack_id)
-                max_tool_rounds = 8  
-
             supported_types = {"local", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
             if model_type in supported_types:
                 response = await self._query_litellm(
@@ -1276,8 +1306,6 @@ class LLMBackend:
                     temperature=llm_config.get("temperature", 0.7),
                     top_p=llm_config.get("top_p", 1.0),
                     max_tokens=llm_config.get("max_tokens", 500),
-                    tools=tools if tools else None,
-                    max_tool_rounds=max_tool_rounds
                 )
             else:
                 response = LLMResponse(error=f"Unsupported model type: {model_type}")

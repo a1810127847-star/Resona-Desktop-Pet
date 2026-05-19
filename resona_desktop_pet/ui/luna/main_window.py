@@ -5,6 +5,7 @@ import random
 import time
 import threading
 import ctypes
+from functools import partial
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal, QEvent, QPoint, QRect, QPropertyAnimation, QEasingCurve, QObject
 from PySide6.QtGui import QMouseEvent, QWheelEvent, QPixmap, QCursor, QGuiApplication, QAction, QActionGroup, QIcon, QPainter, QPaintEvent
@@ -144,6 +145,10 @@ class MainWindow(QWidget):
         self.setAcceptDrops(True)
         self.character.setAcceptDrops(True)
         self.io.setAcceptDrops(True)
+
+        self._init_phase = True
+        # 延迟恢复位置（等所有初始化完成后）
+        QTimer.singleShot(500, self._restore_and_unlock)
 
     class DialogueAdapter:
         def __init__(self, window):
@@ -365,6 +370,9 @@ class MainWindow(QWidget):
         fr = self.frameGeometry()
         new_tl = br - QPoint(fr.width() - 1, fr.height() - 1)
         self.move(new_tl)
+        # 如果已初始化则保存位置（服饰切换时会触发 resize）
+        if getattr(self, '_initial_position_set', False):
+            self._save_window_pos()
         
     def apply_scale(self, s: float):
         self.ui_scale = s
@@ -399,9 +407,15 @@ class MainWindow(QWidget):
                     self.raise_()
 
     def _apply_window_settings(self):
-        flags = Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.Tool
-        if self.config.always_on_top:
-            flags |= Qt.WindowType.WindowStaysOnTopHint
+        if sys.platform == "darwin":
+            # macOS: 不用 Tool（失焦隐藏），保留 Window 以显示菜单栏
+            flags = Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
+            if self.config.always_on_top:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
+        else:
+            flags = Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.Tool
+            if self.config.always_on_top:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
 
         current_flags = self.windowFlags()
         if flags != current_flags:
@@ -434,6 +448,10 @@ class MainWindow(QWidget):
                 ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
             except Exception:
                 pass
+
+        if sys.platform == "darwin":
+            # 额外确保 macOS 置顶级别
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
 
         if not hasattr(self, '_drag_drop_initialized'):
             self.setAcceptDrops(True)
@@ -670,6 +688,7 @@ class MainWindow(QWidget):
                         self.physics_bridge.set_enabled(False)
                         self.physics_pause_until_next_drag = True
                     self.physics_pause_after_drag = False
+                    self._save_window_pos()
                     return True
         if on_character and event.type() == QEvent.Resize:
             self.update_io_geometry()
@@ -762,6 +781,11 @@ class MainWindow(QWidget):
     def safe_set_outfit(self, outfit: str):
         try:
             self.character.set_outfit(outfit)
+            # 保存选择
+            ctrl = getattr(self, "controller", None)
+            if ctrl:
+                ctrl.state["outfit"] = outfit
+                ctrl._save_state()
         except Exception as e:
             logger.error(f"Error switching outfit: {e}")
             
@@ -864,33 +888,75 @@ class MainWindow(QWidget):
     def populate_drag_menu(self, menu: QMenu):
         group = QActionGroup(menu)
         group.setExclusive(True)
-        opts = [("Alt", Qt.KeyboardModifier.AltModifier), 
-                ("Ctrl", Qt.KeyboardModifier.ControlModifier),
-                ("Shift", Qt.KeyboardModifier.ShiftModifier),
-                ("None", Qt.KeyboardModifier.NoModifier)]
+        if sys.platform == "darwin":
+            opts = [("⌘ Cmd", Qt.KeyboardModifier.MetaModifier),
+                    ("⌥ Alt", Qt.KeyboardModifier.AltModifier),
+                    ("⇧ Shift", Qt.KeyboardModifier.ShiftModifier),
+                    ("⌃ Ctrl", Qt.KeyboardModifier.ControlModifier),
+                    ("None", Qt.KeyboardModifier.NoModifier)]
+        else:
+            opts = [("Alt", Qt.KeyboardModifier.AltModifier),
+                    ("Ctrl", Qt.KeyboardModifier.ControlModifier),
+                    ("Shift", Qt.KeyboardModifier.ShiftModifier),
+                    ("None", Qt.KeyboardModifier.NoModifier)]
         for label, mod in opts:
             action = QAction(label, menu)
             action.setCheckable(True)
             action.setChecked(self.drag_mod == mod)
-            action.triggered.connect(lambda checked, m=mod: self.set_drag_mod(m))
+            action.toggled.connect(partial(self._on_drag_mod_toggled, mod))
             group.addAction(action)
             menu.addAction(action)
-            
-    def set_drag_mod(self, mod):
-        self.drag_mod = mod
+
+    def _on_drag_mod_toggled(self, mod, checked):
+        if checked:
+            self.drag_mod = mod
+            self._save_mod_settings()
+
+    def _on_physics_pause_toggled(self, mod, checked):
+        if checked:
+            self.physics_pause_mod = mod
+            self._save_mod_settings()
+
+    def _save_mod_settings(self):
+        try:
+            ctrl = getattr(self, "controller", None)
+            if ctrl:
+                ctrl.state["drag_mod"] = int(self.drag_mod.value)
+                ctrl.state["physics_pause_mod"] = int(self.physics_pause_mod.value)
+                ctrl._save_state()
+        except Exception as e:
+            logger.warning(f"[UI] Failed to save mod settings: {e}")
+
+    def _restore_mod_settings(self):
+        try:
+            ctrl = getattr(self, "controller", None)
+            if ctrl:
+                if "drag_mod" in ctrl.state:
+                    self.drag_mod = Qt.KeyboardModifier(ctrl.state["drag_mod"])
+                if "physics_pause_mod" in ctrl.state:
+                    self.physics_pause_mod = Qt.KeyboardModifier(ctrl.state["physics_pause_mod"])
+        except Exception:
+            pass
 
     def populate_physics_pause_menu(self, menu: QMenu):
         group = QActionGroup(menu)
         group.setExclusive(True)
-        opts = [("Alt", Qt.KeyboardModifier.AltModifier),
-                ("Ctrl", Qt.KeyboardModifier.ControlModifier),
-                ("Shift", Qt.KeyboardModifier.ShiftModifier),
-                ("None", Qt.KeyboardModifier.NoModifier)]
+        if sys.platform == "darwin":
+            opts = [("⌘ Cmd", Qt.KeyboardModifier.MetaModifier),
+                    ("⌥ Alt", Qt.KeyboardModifier.AltModifier),
+                    ("⇧ Shift", Qt.KeyboardModifier.ShiftModifier),
+                    ("⌃ Ctrl", Qt.KeyboardModifier.ControlModifier),
+                    ("None", Qt.KeyboardModifier.NoModifier)]
+        else:
+            opts = [("Alt", Qt.KeyboardModifier.AltModifier),
+                    ("Ctrl", Qt.KeyboardModifier.ControlModifier),
+                    ("Shift", Qt.KeyboardModifier.ShiftModifier),
+                    ("None", Qt.KeyboardModifier.NoModifier)]
         for label, mod in opts:
             action = QAction(label, menu)
             action.setCheckable(True)
             action.setChecked(self.physics_pause_mod == mod)
-            action.triggered.connect(lambda checked, m=mod: self.set_physics_pause_mod(m))
+            action.toggled.connect(partial(self._on_physics_pause_toggled, mod))
             group.addAction(action)
             menu.addAction(action)
 
@@ -950,13 +1016,54 @@ class MainWindow(QWidget):
             except Exception as e:
                 pass
         if not hasattr(self, '_initial_position_set'):
-            screen = QGuiApplication.primaryScreen().availableGeometry()
-            self.move(screen.bottomRight() - QPoint(self.width() + 24, self.height() + 24))
             self._initial_position_set = True
         self.sync_window_to_sprite()
         self._reinforce_topmost()
 
+    def _restore_and_unlock(self):
+        """初始化完成后恢复保存的状态，然后解锁"""
+        try:
+            ctrl = getattr(self, "controller", None)
+            if ctrl:
+                # 恢复位置
+                if "window_pos" in ctrl.state:
+                    pos_data = ctrl.state["window_pos"]
+                    target = QPoint(pos_data["x"], pos_data["y"])
+                    self.move(target)
+                    actual = self.frameGeometry().topLeft()
+                    logger.info(f"[UI] 恢复位置: 目标({target.x()},{target.y()}) 实际({actual.x()},{actual.y()}) 偏移({actual.x()-target.x()},{actual.y()-target.y()})")
+                # 恢复服饰
+                if "outfit" in ctrl.state:
+                    saved = ctrl.state["outfit"]
+                    if saved in self.character.get_available_outfits():
+                        self.character.set_outfit(saved)
+                        logger.info(f"[UI] 恢复服饰: {saved}")
+                # 恢复按键设置
+                if "drag_mod" in ctrl.state:
+                    self.drag_mod = Qt.KeyboardModifier(ctrl.state["drag_mod"])
+                    logger.info(f"[UI] 恢复 drag_mod: {self.drag_mod}")
+                if "physics_pause_mod" in ctrl.state:
+                    self.physics_pause_mod = Qt.KeyboardModifier(ctrl.state["physics_pause_mod"])
+                    logger.info(f"[UI] 恢复 physics_pause_mod: {self.physics_pause_mod}")
+        except Exception:
+            pass
+        self._init_phase = False
+
+    def _save_window_pos(self):
+        if getattr(self, '_init_phase', True):
+            return
+        try:
+            ctrl = getattr(self, "controller", None)
+            if ctrl:
+                pos = self.frameGeometry().topLeft()
+                ctrl.state["window_pos"] = {"x": pos.x(), "y": pos.y()}
+                ctrl._save_state()
+        except Exception:
+            pass
+
     def closeEvent(self, event):
+        self._save_window_pos()
+        self._save_mod_settings()
         controller = getattr(self, "controller", None)
         if controller and hasattr(controller, "force_exit"):
             threading.Thread(target=controller.force_exit, daemon=True).start()

@@ -4,7 +4,9 @@ import random
 import ctypes
 import psutil
 import logging
-import ctypes.wintypes
+import sys
+if sys.platform == "win32":
+    import ctypes.wintypes
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 from datetime import datetime
@@ -207,8 +209,11 @@ class BehaviorMonitor(QThread):
                     continue
             self.active_processes = set(current_pids.values())
             self._cleanup_pid_history(current_pids)
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-            win_info = self._get_window_info(hwnd)
+            if sys.platform == "win32":
+                hwnd = ctypes.windll.user32.GetForegroundWindow()
+                win_info = self._get_window_info(hwnd)
+            else:
+                win_info = self._get_window_info(None)  # macOS 使用 None 触发 _get_window_info_macos
             idle_time = self._get_idle_time()
             hw_stats = self._get_hardware_stats()
             curr_clip = self._get_clipboard()
@@ -460,13 +465,35 @@ class BehaviorMonitor(QThread):
                 res = False
         return res, pids
     def _get_idle_time(self):
-        class LASTINPUTINFO(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-        lii = LASTINPUTINFO(); lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
-        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii))
-        return (ctypes.windll.kernel32.GetTickCount() - lii.dwTime) / 1000.0
+        if sys.platform == "win32":
+            class LASTINPUTINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+            lii = LASTINPUTINFO(); lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+            ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii))
+            return (ctypes.windll.kernel32.GetTickCount() - lii.dwTime) / 1000.0
+        elif sys.platform == "darwin":
+            try:
+                import subprocess
+                result = subprocess.run(
+                    ["ioreg", "-c", "IOHIDSystem"],
+                    capture_output=True, text=True, timeout=2
+                )
+                for line in result.stdout.splitlines():
+                    if "HIDIdleTime" in line:
+                        val = line.strip().split("=")[-1].strip()
+                        return int(val) / 1_000_000_000.0
+            except Exception:
+                pass
+            return 0.0
+        else:
+            return 0.0
     def _get_window_info(self, hwnd) -> Optional[WindowInfo]:
-        if not hwnd: return None
+        if not hwnd:
+            if sys.platform == "darwin":
+                return self._get_window_info_macos()
+            return None
+        if sys.platform != "win32":
+            return None
         pid = ctypes.c_ulong()
         try:
             ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -487,10 +514,10 @@ class BehaviorMonitor(QThread):
             if self.config.use_ui_automation and pname in ["chrome.exe", "msedge.exe"]:
                 try:
                     import uiautomation as auto
-                    
+
                     auto.Logger.LogToConsole = False
                     auto.Logger.LogToFile = False
-                    
+
                     if not getattr(auto.Logger, "_redirected", False):
                         def _log_redirect(msg, color=None, writeToFile=False):
                             if msg:
@@ -504,6 +531,45 @@ class BehaviorMonitor(QThread):
                 except: pass
             return WindowInfo(hwnd, pid.value, buff.value, pname, (rect.left, rect.top, rect.right, rect.bottom), url)
         except: return None
+
+    def _get_window_info_macos(self) -> Optional[WindowInfo]:
+        """macOS: 通过 lsappinfo + AppKit 获取前台应用信息"""
+        try:
+            import subprocess
+            # 获取前台应用 PID 和名称
+            result = subprocess.run(
+                ["lsappinfo", "front"],
+                capture_output=True, text=True, timeout=2
+            )
+            pid = 0
+            app_name = ""
+            for line in result.stdout.splitlines():
+                if "pid" in line.lower() and "=" in line:
+                    try:
+                        pid = int(line.strip().split("=")[-1].strip())
+                    except ValueError:
+                        pass
+            if pid > 0:
+                try:
+                    p = psutil.Process(pid)
+                    app_name = p.name().lower()
+                except Exception:
+                    pass
+            # 尝试获取窗口标题
+            title = ""
+            try:
+                r2 = subprocess.run(
+                    ["osascript", "-e",
+                     'tell application "System Events" to get title of first window of first application process whose frontmost is true'],
+                    capture_output=True, text=True, timeout=2
+                )
+                if r2.returncode == 0:
+                    title = r2.stdout.strip()
+            except Exception:
+                pass
+            return WindowInfo(0, pid, title, app_name, (0, 0, 0, 0), None)
+        except Exception:
+            return None
     def _get_hardware_stats(self):
         stats = {"cpu_temp": 0.0, "gpu_temp": 0.0, "cpu_usage": 0.0, "gpu_usage": 0.0}
         try:
@@ -555,6 +621,8 @@ class BehaviorMonitor(QThread):
             return pyperclip.paste() or ""
         except: return ""
     def _is_fullscreen(self, info: WindowInfo) -> bool:
+        if sys.platform == "darwin":
+            return self._is_fullscreen_macos(info)
         try:
             if info.process_name in ["explorer.exe", "taskbar"]:
                 return False
@@ -603,6 +671,8 @@ class BehaviorMonitor(QThread):
         except (OverflowError, ValueError, AttributeError):
             return False
     def _get_cloudmusic_title(self) -> str:
+        if sys.platform == "darwin":
+            return ""  # macOS: 无网易云音乐窗口检测
         if not self.config.monitor_music: return ""
         title = ""
         def callback(hwnd, _):
@@ -628,3 +698,41 @@ class BehaviorMonitor(QThread):
         EnumWindows = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
         ctypes.windll.user32.EnumWindows(EnumWindows(callback), 0)
         return title
+
+    def _is_fullscreen_macos(self, info: WindowInfo) -> bool:
+        """macOS: 通过 Quartz 检测全屏窗口"""
+        try:
+            from Quartz import (
+                CGWindowListCopyWindowInfo,
+                kCGWindowListOptionOnScreenOnly,
+                kCGNullWindowID,
+            )
+            from PySide6.QtGui import QGuiApplication
+            screen = QGuiApplication.primaryScreen()
+            if not screen:
+                return False
+            screen_geo = screen.geometry()
+            sw, sh = screen_geo.width(), screen_geo.height()
+
+            window_list = CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly, kCGNullWindowID
+            )
+            for win in window_list:
+                bounds = win.get("kCGWindowBounds", {})
+                layer = win.get("kCGWindowLayer", 0)
+                owner = win.get("kCGWindowOwnerName", "")
+                # 跳过桌面和系统窗口层
+                if layer > 24 or layer < 0:
+                    continue
+                if owner in ("Dock", "Window Server", "SystemUIServer"):
+                    continue
+                ww = int(bounds.get("Width", 0))
+                wh = int(bounds.get("Height", 0))
+                # 覆盖整个屏幕判定为全屏
+                if ww >= sw and wh >= sh:
+                    return True
+            return False
+        except ImportError:
+            return False
+        except Exception:
+            return False
